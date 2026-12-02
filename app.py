@@ -5,6 +5,7 @@ analysis; it imports only config.py (settings). An uploaded file is processed by
 process, once per file content.
 """
 import hashlib
+import importlib
 import json
 import shutil
 import subprocess
@@ -18,6 +19,8 @@ import streamlit as st
 from plotly.subplots import make_subplots
 
 import config as C  # settings only: paths and file names, no pipeline code
+
+importlib.reload(C)  # a hosted app keeps imported modules across code updates: always use the current settings
 
 ROOT, UPLOADS, FILES = C.ROOT, C.UPLOADS, C.OUTPUT_FILES
 DOWNLOADS = {  # file: (title, what it is); the first is the graded deliverable
@@ -1066,6 +1069,7 @@ elif page == "plan":
             wait_for_plan(done)
         st.stop()
     import planning as P  # inventory arithmetic only (bias correction, safety stock); no model is fitted here
+    importlib.reload(P)  # same reason as config above
     PL = load_plan(str(folder), done.stat().st_mtime)
     note("What this is: how much to order per product and region for the next 13 weeks, so that the forecast is "
          "covered and unexpected demand rarely runs out.",
