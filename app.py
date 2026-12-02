@@ -237,6 +237,49 @@ def upload_control(key, label="Upload file", kind="secondary"):
                               "forecast horizon.")
 
 
+# ------------------------------------------------------------------ promotion planner
+def promo_uplift(name, product, depth):
+    """(median uplift, weeks, source) of past discount weeks (current product version, outside Nov–Dec) within
+    +-PROMO_PLAN_NEAR of depth: this series, else the same product in all regions, else all series (at least MIN_DISCOUNT_WEEKS weeks)."""
+    current = hist["product_version"] == hist.groupby("series")["product_version"].transform("last")
+    w = hist[current & hist["is_discount_week"] & ~hist["is_holiday"] & hist["uplift"].notna()
+             & ((hist["discount_pct"] - depth).abs() <= C.PROMO_PLAN_NEAR)]
+    for pool, source in ((w[w["series"] == name], name), (w[w["product"] == product], f"product {product}, all regions"),
+                         (w, "all products")):
+        if len(pool) >= C.MIN_DISCOUNT_WEEKS:
+            return pool["uplift"].median(), len(pool), source
+    return 1.0, 0, "no comparable discounts"
+
+
+def promo_dip(name):
+    """Change in each week after a promotion: the dip-after-promotion analysis' clear dips (10%+ below base, enough
+    promotions measured), else 0."""
+    t = D["tables"].get("4_post_promo_dip")
+    row = t[t["series"] == name] if t is not None else []
+    if not len(row) or row["runs_measured"].iloc[0] < C.MIN_DISCOUNT_WEEKS:
+        return [0.0] * C.POST_PROMO_WEEKS
+    return [v / 100 if pd.notna(v) and v <= -10 else 0.0
+            for v in (row[f"change_week{k}_pct"].iloc[0] for k in range(1, C.POST_PROMO_WEEKS + 1))]
+
+
+def simulate_promo(name, product, depth, start, end):
+    """The series' forecast with and without a promotion of `depth` off from start to end: promotion weeks x uplift
+    (never below 1.0: a discount is assumed not to lower sales), then the measured dip in the weeks after."""
+    f = fc_all[fc_all["series"] == name].set_index("week").sort_index()
+    uplift, weeks, source = promo_uplift(name, product, depth)
+    used = max(1.0, uplift)
+    on = (f.index >= start) & (f.index <= end)
+    plan = f["forecast_units"].where(~on, f["forecast_units"] * used)
+    dip = promo_dip(name)
+    for k, change in enumerate(dip):
+        after = f.index[f.index > end]
+        if k < len(after):
+            plan[after[k]] *= 1 + change
+    price = f["assumed_price"]
+    return dict(base=f["forecast_units"], plan=plan, price=price, paid=price.where(~on, price * (1 - depth)), on=on,
+                uplift=uplift, used=used, weeks=weeks, source=source, dip=dip)
+
+
 # ------------------------------------------------------------------ chart helpers
 def style(fig, title=None, y=None, height=380, hover="x unified"):
     fig.update_layout(template="plotly_white", height=height, title=dict(text=title or ""), hovermode=hover,
@@ -815,6 +858,71 @@ elif page == "discounts":
             howto("Same discount depth, different regions. Similar bars mean the effect repeats across regions.")
         else:
             st.info(f"No discount analysis for Product {product}.")
+
+    st.divider()
+    st.subheader("Plan a promotion")
+    howto("What if the company runs a discount in the forecast period? Choose the discount and the weeks: the "
+          "forecast is raised by the uplift past discounts of similar depth achieved (outside Nov–Dec), and lowered "
+          "afterwards where customers were seen to buy early. The submitted forecast does not change.")
+    fweeks = [w.date() for w in sorted(fc_all["week"].unique())]
+    c = st.columns([1.2, 2.2, 1.6])
+    depth = c[0].slider("Discount", 5, 60, 20, 5, format="%d%%", key="promo_depth") / 100
+    start, end = c[1].select_slider("Promotion weeks", options=fweeks, value=(fweeks[3], fweeks[4]),
+                                    format_func=lambda w: f"{w:%d %b}", key="promo_weeks")
+    scope = c[2].radio("Apply to", ["This product & region", "All products and regions"], key="promo_scope")
+    start, end = pd.Timestamp(start), pd.Timestamp(end)
+    names = [name] if scope.startswith("This") else sorted(fc_all["series"].unique())
+    sims = {n: simulate_promo(n, int(n.rsplit(" ", 1)[1]), depth, start, end) for n in names}
+    base = sum(r["base"] for r in sims.values())
+    plan = sum(r["plan"] for r in sims.values())
+    on = next(iter(sims.values()))["on"]
+    rev_base = sum((r["base"] * r["price"]).sum() for r in sims.values())
+    rev_plan = sum((r["plan"] * r["paid"]).sum() for r in sims.values())
+    extra, after_change = (plan - base)[on].sum(), (plan - base)[~on].sum()
+    break_even = 1 / (1 - depth)
+
+    k = st.columns(4)
+    k[0].metric("Uplift", f"{plan[on].sum() / base[on].sum():.2f}x",
+                f"break-even at {depth:.0%} off: {break_even:.2f}x", delta_color="off")
+    k[1].metric("Extra units", f"{extra:+,.0f}", f"during the {on.sum()} promotion week(s)", delta_color="off")
+    k[2].metric("After the promotion", f"{after_change:+,.0f}", "units (customers who bought early)",
+                delta_color="off")
+    k[3].metric(f"Revenue, {H} weeks", f"€{rev_plan - rev_base:+,.0f}", f"{rev_plan / rev_base - 1:+.1%} vs no promotion",
+                delta_color="off")
+
+    fig = go.Figure()
+    fig.add_vrect(x0=start - pd.Timedelta(days=3), x1=end + pd.Timedelta(days=3), fillcolor=FC_C, opacity=0.10,
+                  line_width=0, annotation_text=f"{depth:.0%} off", annotation_position="top left")
+    fig.add_trace(line(base.index, base.values, "Forecast without promotion", MUTED, dash="dash"))
+    fig.add_trace(line(plan.index, plan.values, "With the promotion", FC_C, width=3))
+    st.plotly_chart(style(fig, f"Forecast with and without the promotion: {scope if len(names) > 1 else name}",
+                          "Units", height=360), width="stretch")
+
+    if len(names) == 1:
+        r = sims[name]
+        lines = [f"Evidence: {r['weeks']} past discount weeks of {r['source']} at {max(depth - C.PROMO_PLAN_NEAR, 0):.0%}"
+                 f"–{depth + C.PROMO_PLAN_NEAR:.0%} off (outside Nov–Dec) sold {r['uplift']:.2f}x normal."
+                 if r["weeks"] else f"Evidence: no past discounts near {depth:.0%} off, so no uplift is assumed."]
+        if r["uplift"] < 1:
+            lines.append(f"Note: past discounts at this depth did not raise sales of {name}, so the planner assumes "
+                         "no uplift (1.00x).")
+        lines.append(f"Verdict: to keep revenue at {depth:.0%} off, sales must reach {break_even:.2f}x, so this "
+                     f"promotion would {'raise' if rev_plan >= rev_base else 'lower'} revenue by "
+                     f"€{abs(rev_plan - rev_base):,.0f} over the {H} weeks.")
+        if any(r["dip"]):
+            lines.append("After: " + ", ".join(f"week +{i} {d:+.0%}" for i, d in enumerate(r["dip"], 1) if d)
+                         + " (customers bought early).")
+        note(*lines)
+    else:
+        rows = [dict(series=n, uplift=r["used"], weeks=r["weeks"], source=r["source"],
+                     extra=(r["plan"] - r["base"]).sum(),
+                     revenue=(r["plan"] * r["paid"]).sum() - (r["base"] * r["price"]).sum()) for n, r in sims.items()]
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", column_config={
+            "series": "Series", "uplift": st.column_config.NumberColumn("Uplift used", format="%.2fx"),
+            "weeks": st.column_config.NumberColumn("Past weeks", help="Discount weeks the uplift is based on"),
+            "source": "Based on", "extra": st.column_config.NumberColumn("Net extra units", format="%+.0f"),
+            "revenue": st.column_config.NumberColumn("Revenue change €", format="%+.0f")})
+        st.caption("Uplift is never below 1.00x: where past discounts did not raise sales, no uplift is assumed.")
 
     if len(disc):
         st.subheader("Discount weeks")

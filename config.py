@@ -34,6 +34,7 @@ DISCOUNT_BAND_LABELS = ["moderate (10-35%)", "strong (35-55%)", "deep (>55%)"]
 BASELINE_DAYS = 5 * 7           # baseline units: median of regular weeks within +-5 weeks
 MIN_DISCOUNT_WEEKS = 3          # series with fewer discount weeks get no discount analysis
 HOLIDAY_MONTHS = [11, 12]       # Nov-Dec: holiday season
+PROMO_PLAN_NEAR = 0.10          # promotion planner: uplift from past discount weeks within +-10 points of the planned depth
 
 # ------------------------------------------------------------------ chart colours (main.py charts and app.py)
 # Categorical slots in fixed order, checked for colour-blind separation (dataviz validator, light mode).
