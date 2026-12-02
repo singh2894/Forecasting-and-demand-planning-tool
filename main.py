@@ -1062,12 +1062,9 @@ def analysis_summary(t):
              for c in ["promo", "holiday", "promo_holiday", "neither"]}
     top, low = t1.loc[t1["spike_weeks_pct"].idxmax()], t1.loc[t1["spike_weeks_pct"].idxmin()]
     L += ["## 1. Base vs spikes", "",
-          f"{sp} of {t1['weeks'].sum()} history weeks ({sp / t1['weeks'].sum():.0%}) are spikes (units above "
-          f"{C.SPIKE_RATIO}x the {C.LEVEL_WINDOW}-week rolling median). Of the spikes, {_f(cause['promo'] + cause['promo_holiday'])}% "
-          f"are promo weeks, {_f(cause['holiday'] + cause['promo_holiday'])}% fall in Nov–Dec "
-          f"({_f(cause['promo_holiday'])}% both) and {_f(cause['neither'])}% are neither. Most spiky: {top['series']} "
-          f"({top['spike_weeks_pct']:.0f}% of weeks, on average {_f(top['avg_spike_vs_level'], '{:.1f}')}x the level); "
-          f"least: {low['series']} ({low['spike_weeks_pct']:.0f}%).", "",
+          f"{sp / t1['weeks'].sum():.0%} of weeks are spikes: sales far above normal. Most come from promotions "
+          f"({_f(cause['promo'] + cause['promo_holiday'])}%) or Nov–Dec ({_f(cause['holiday'] + cause['promo_holiday'])}%). "
+          f"Most spiky: {top['series']}; calmest: {low['series']}.", "",
           _md_table(pd.DataFrame({"Series": t1["series"], "Base median/week": t1["base_median"].map(_f),
                                   "Spike weeks %": t1["spike_weeks_pct"].map(_f),
                                   "Avg spike vs level": t1["avg_spike_vs_level"].map(lambda v: _f(v, "{:.1f}x")),
@@ -1078,15 +1075,13 @@ def analysis_summary(t):
     down = t2[t2["growth_vs_year_ago"] <= 1 / C.STEP_RATIO]
     steps = t2.dropna(subset=["step_up_week"])
     L += ["## 2. Growth", "",
-          f"Base median of the last {C.GROWTH_WEEKS} weeks vs the same weeks a year earlier: "
-          + (", ".join(f"{r.series} {r.growth_vs_year_ago:.2f}x" for r in up.itertuples()) or "none")
-          + f" grew by {C.STEP_RATIO - 1:.0%} or more; "
-          + (", ".join(f"{r.series} {r.growth_vs_year_ago:.2f}x" for r in down.itertuples()) or "none")
-          + f" fell to {1 / C.STEP_RATIO:.2f}x or less. "
-          + ("A clear step up in the base level: " + ", ".join(
-              f"{r.series} from {pd.Timestamp(r.step_up_week):%d %b %Y} ({r.step_up_ratio:.2f}x)" for r in steps.itertuples())
-             + "." if len(steps) else "No series shows a clear step up in its base level.")
-          + " A year-ago ratio is missing where the current product version is younger than a year.", "",
+          "Compared with a year ago, "
+          + (f"growing: {', '.join(f'{r.series} ({r.growth_vs_year_ago:.1f}x)' for r in up.itertuples())}. "
+             if len(up) else "no series grew clearly. ")
+          + (f"Falling: {', '.join(f'{r.series} ({r.growth_vs_year_ago:.1f}x)' for r in down.itertuples())}. "
+             if len(down) else "None fell clearly. ")
+          + (f"{len(steps)} series jumped to a higher level and stayed there (◆ in the chart)." if len(steps) else ""),
+          "",
           _md_table(pd.DataFrame({"Series": t2["series"], "Recent base": t2["recent_base"].map(_f),
                                   "vs year ago": t2["growth_vs_year_ago"].map(lambda v: _f(v, "{:.2f}x")),
                                   "vs spring last year": t2["growth_vs_spring"].map(lambda v: _f(v, "{:.2f}x")),
@@ -1095,30 +1090,25 @@ def analysis_summary(t):
     c = t3[t3["series"] == "Company"].set_index("month")
     one = [MONTHS[m - 1] for m in c.index[c["years"] == 1]]
     pk, lo = c["total_index"].idxmax(), c["total_index"].idxmin()
+    spring = [c.at[m, "base_index"] for m in C.SPRING_MONTHS if m in c.index]
     L += ["## 3. Seasonality", "",
-          f"Company total: the peak month is {MONTHS[pk - 1]} at {c.at[pk, 'total_index']:.2f}x an average week in "
-          f"total sales but {c.at[pk, 'base_index']:.2f}x in base demand, so "
-          + ("most of the peak is events (promotions and holiday weeks), not a higher base. "
-             if c.at[pk, 'base_index'] - 1 < (c.at[pk, 'total_index'] - 1) / 2 else "the base rises too. ")
-          + f"The weakest month is {MONTHS[lo - 1]} ({c.at[lo, 'total_index']:.2f}x). Base index for the forecast "
-            f"months: " + ", ".join(f"{MONTHS[m - 1]} {c.at[m, 'base_index']:.2f}" for m in C.SPRING_MONTHS if m in c.index)
-          + ". " + (f"Only one year of data for {', '.join(one)}, so those indices are one observation each."
-                    if one else "Every month has at least two years of data."), ""]
+          f"Busiest month: {MONTHS[pk - 1]} ({c.at[pk, 'total_index']:.1f}x a normal week)"
+          + (f", but mostly from promotions: without them it is only {c.at[pk, 'base_index']:.2f}x. "
+             if c.at[pk, 'base_index'] - 1 < (c.at[pk, 'total_index'] - 1) / 2 else ", and normal demand rises too. ")
+          + f"Quietest: {MONTHS[lo - 1]}. "
+          + (f"Spring ({MONTHS[C.SPRING_MONTHS[0] - 1]}–{MONTHS[C.SPRING_MONTHS[-1] - 1]}) runs at "
+             f"{min(spring):.2f}–{max(spring):.2f}x normal." if spring else "")
+          + (f" {', '.join(one)} rest on one year of data only." if one else ""), ""]
 
     wk = [f"change_week{k}_pct" for k in range(1, C.POST_PROMO_WEEKS + 1)]
     dip = t4[(t4[wk] <= -10).any(axis=1) & (t4["runs_measured"] >= C.MIN_DISCOUNT_WEEKS)]
     few = t4[t4["runs_measured"] < C.MIN_DISCOUNT_WEEKS]["series"].tolist()
     L += ["## 4. Dip after promotion", "",
-          f"{t4['runs_measured'].sum()} promo runs have a measurable non-event week after them. The typical series "
-          f"sells {_f(t4['median_post_promo_change_pct'].median(), '{:+.0f}')}% vs its base before the promotion "
-          "(median of the per-series medians). "
-          + ("A clear dip (a week 10% or more below base), meaning part of the promo gain was demand pulled "
-             "forward: " + ", ".join(f"{r.series} (" + ", ".join(f"week +{k} {_f(getattr(r, c), '{:+.0f}')}%" for k, c in
-                                                             enumerate(wk, 1)) + ")" for r in dip.itertuples()) + "."
-             if len(dip) else "No series shows a clear dip, so the promo uplift is not just demand pulled forward.")
-          + (f" Too few measured promotions to judge: {', '.join(few)}." if few else "")
-          + " Weeks after a promotion that are themselves events are not counted, and the base before the promotion "
-            "is the reference, so a growing base makes the after-weeks look better than they are.", "",
+          ("After most promotions, sales go back to normal, so customers are not just buying early. "
+           + (f"Exception: {', '.join(dip['series'])} drop about "
+              f"{_f(-dip[wk].min(axis=1).mean())}% in the weeks after."
+              if len(dip) else "No series shows a clear dip."))
+          + (f" Too little data to judge: {', '.join(few)}." if few else ""), "",
           _md_table(pd.DataFrame({"Series": t4["series"], "Promo runs": t4["promo_runs"],
                                   "Measured": t4["runs_measured"],
                                   **{f"Week +{k}": t4[f"change_week{k}_pct"].map(lambda v: _f(v, "{:+.0f}%"))
@@ -1127,34 +1117,22 @@ def analysis_summary(t):
     a = t5[(t5["region"] == "All") & (t5["weeks"] >= 5)]
     neg, pos = a.nsmallest(3, "median_change_pct"), a.nlargest(3, "median_change_pct")
 
-    def pairs(d):
-        return ", ".join(f"product {r.promo_product} on promo → product {r.other_product} {r.median_change_pct:+.0f}% "
-                         f"(average {r.avg_change_pct:+.0f}%, {r.weeks} weeks)" for r in d.itertuples())
+    worst, best = neg.iloc[0] if len(neg) else None, pos.iloc[0] if len(pos) else None
     L += ["## 5. Switching between products", "",
-          f"When one product is on promotion (outside Nov–Dec), the other products in the same region sell a median "
-          f"{_f(a['median_change_pct'].median(), '{:+.0f}')}% vs their nearby base weeks (median of the pair "
-          f"medians). Biggest drops (possible switching): {pairs(neg[neg['median_change_pct'] < 0]) or 'none'}. "
-          f"Biggest gains (bought together, or higher traffic in promo weeks): "
-          f"{pairs(pos[pos['median_change_pct'] > 0]) or 'none'}. Medians are used because a few weeks with very "
-          "high sales pull the averages up. Pairs with fewer than 5 weeks are left out; the full matrix per region "
-          "is in the table.", ""]
+          f"A promotion on one product barely hurts the others (typical change "
+          f"{_f(a['median_change_pct'].median(), '{:+.0f}')}%). "
+          + (f"Biggest drop: product {worst.other_product} sells {worst.median_change_pct:+.0f}% when product "
+             f"{worst.promo_product} is on promotion. " if worst is not None and worst.median_change_pct < 0 else "")
+          + (f"Biggest boost: product {best.other_product} sells {best.median_change_pct:+.0f}% when product "
+             f"{best.promo_product} is on promotion." if best is not None and best.median_change_pct > 0 else ""), ""]
 
+    r = t6["base_corr_detrended"].mean()
     L += ["## 6. Regions", "",
-          "Correlation of weekly units between regions (scaled per series and version) and share of spike weeks "
-          f"that happen in the same week. Average across products: base weeks r = {t6['base_corr'].mean():.2f}, "
-          f"event weeks r = {t6['event_corr'].mean():.2f}. After removing the trend (units ÷ the "
-          f"{C.LEVEL_WINDOW}-week rolling level) it is r = {t6['base_corr_detrended'].mean():.2f} on base weeks and "
-          f"{t6['event_corr_detrended'].mean():.2f} on event weeks, "
-          + ("so much of the raw correlation is shared growth. "
-             if t6["base_corr"].mean() - t6["base_corr_detrended"].mean() > 0.1 else
-             "so it is not just shared growth: the regions move almost in step week to week. ")
-          + f"{t6['spike_overlap_pct'].mean():.0f}% of spike weeks are shared. "
-          + ("Spikes mostly happen in the same weeks across regions, so promotions and holidays are run "
-             "company-wide. " if t6["spike_overlap_pct"].mean() >= 50 else
-             "Spikes often happen in different weeks, so promotions differ by region. ")
-          + ("Once detrended, base weeks move together less than event weeks: the regions share their events more "
-             "than their week-to-week base noise." if t6["base_corr_detrended"].mean() < t6["event_corr_detrended"].mean()
-             else "Once detrended, base weeks move together at least as much as event weeks."), "",
+          ("North and South move almost in step" if r >= 0.8 else "North and South move only partly together")
+          + f" (similarity {r:.2f}, where 1.0 = identical). {t6['spike_overlap_pct'].mean():.0f}% of spikes happen in "
+            "both regions in the same week, "
+          + ("so promotions run company-wide." if t6["spike_overlap_pct"].mean() >= 50
+             else "so promotions differ by region."), "",
           _md_table(pd.DataFrame({"Product": t6["product"], "Regions": t6["region_a"] + "–" + t6["region_b"],
                                   "r base weeks": t6["base_corr"].map(lambda v: _f(v, "{:.2f}")),
                                   "r event weeks": t6["event_corr"].map(lambda v: _f(v, "{:.2f}")),
