@@ -1,0 +1,11 @@
+# Code only: no data, no generated results (users upload their own workbook in the app)
+data/
+output/
+*.xls
+*.xlsx
+*.csv
+*.parquet
+*.pdf
+__pycache__/
+*.pyc
+.gstack/
